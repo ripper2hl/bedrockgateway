@@ -121,6 +121,10 @@ const itemComponent = {
   entries: []
 };
 
+const itemRegistry = {
+  itemstates: []
+};
+
 const biomeDefinitionList = {
   biome_definitions: [],
   string_list: [],
@@ -136,5 +140,6 @@ module.exports = {
   jigsawStructureData,
   voxelShapes,
   itemComponent,
+  itemRegistry,
   emptyChunkPayload,
 };

@@ -22,10 +22,12 @@ RUN npm install
 COPY . .
 
 # Expone los puertos necesarios:
-# 53 UDP   -> Servidor DNS para interceptar llamadas de consola
-# 19132 UDP -> Servidor Proxy de Minecraft Bedrock
+# 53 UDP    -> Servidor DNS para interceptar llamadas de consola
+# 19132 TCP -> Señalización HTTP NetherNet (Minecraft Bedrock 1.26.60+)
+# 19132 UDP -> WebRTC UDP Mux NetherNet / RakNet Proxy de Minecraft Bedrock
 # 3000 TCP  -> API REST para administrar la base de datos
 EXPOSE 53/udp
+EXPOSE 19132/tcp
 EXPOSE 19132/udp
 EXPOSE 3000/tcp
 

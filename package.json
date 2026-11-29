@@ -7,9 +7,9 @@
     "start": "node index",
     "debug": "DEBUG=minecraft-protocol* node index",
     "dev": "DEBUG=minecraft-protocol* nodemon index",
-    "test": "jest --forceExit --detectOpenHandles",
-    "test:watch": "jest --watch --forceExit --detectOpenHandles",
-    "test:coverage": "jest --coverage --forceExit --detectOpenHandles",
+    "test": "NODE_OPTIONS=--experimental-vm-modules jest --forceExit --detectOpenHandles",
+    "test:watch": "NODE_OPTIONS=--experimental-vm-modules jest --watch --forceExit --detectOpenHandles",
+    "test:coverage": "NODE_OPTIONS=--experimental-vm-modules jest --coverage --forceExit --detectOpenHandles",
     "sonar": "npm run test:coverage && npm run sonar:scan",
     "sonar:scan": "docker run --rm --network host -u $(id -u):$(id -g) -v \"$PWD:/usr/src:z\" -e SONAR_HOST_URL=http://127.0.0.1:9000 -e SONAR_TOKEN sonarsource/sonar-scanner-cli",
     "sonar:issues": "curl -s -u \"$SONAR_TOKEN:\" \"http://127.0.0.1:9000/api/issues/search?componentKeys=bedrockgateway&resolved=false&ps=500\" | jq '.issues[] | {severity, type, message, file: .component, line}'"
@@ -23,6 +23,7 @@
     "collectCoverageFrom": [
       "database/**/*.js",
       "proxy/dummyPackets.js",
+      "proxy/nethernet/**/*.js",
       "api/**/*.js"
     ]
   },
@@ -45,14 +46,16 @@
   "license": "MIT",
   "type": "commonjs",
   "dependencies": {
+    "@jsprismarine/nethernet": "^0.27.0",
     "adm-zip": "^0.6.0",
-    "bedrock-protocol": "^3.60.1",
+    "bedrock-protocol": "^3.61.0",
     "better-sqlite3": "^12.9.0",
     "cors": "^2.8.6",
     "dns2": "^2.1.0",
     "dockerode": "^5.0.1",
     "express": "^5.2.1",
-    "minecraft-data": "^3.117.0",
+    "minecraft-data": "^3.119.0",
+    "node-datachannel": "^0.33.7",
     "swagger-ui-express": "^5.0.1"
   },
   "devDependencies": {

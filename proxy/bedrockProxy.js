@@ -1,5 +1,8 @@
 const bedrock = require('bedrock-protocol');
-const { ServerAdvertisement } = require('bedrock-protocol');
+const { Server: BedrockServer } = require('bedrock-protocol/src/server');
+const { CURRENT_VERSION } = require('bedrock-protocol/src/options');
+const { LoginPhase } = require('bedrock-protocol/src/auth/loginState');
+const { createNetherNetHttpTransportClass } = require('./nethernet/httpTransport');
 const {
   getAllServers, addServer, getServerById, updateServer, deleteServer, updateServerStatus,
   getAllLocalServers, addLocalServer, getLocalServerById,
@@ -401,22 +404,192 @@ function startBackgroundPings() {
   }, 1000);
 }
 
+// ─── LOGIN DIRECTO (ESTILO BEDROCKCONNECT / NETHERNET 26.60+) ───────────────
+
+/**
+ * Decodifica el payload JSON de un JWT compacto sin requerir red externa.
+ *
+ * @param {string} token
+ * @returns {object|null}
+ */
+function decodeJwtPayload(token) {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    return JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf-8'));
+  } catch {
+    // Ignored: malformed JWT payload
+    return null;
+  }
+}
+
+/**
+ * Extrae la identidad del jugador y datos del cliente (skin/GameVersion) desde un
+ * paquete `login` de Bedrock (soporta tanto OIDC `Token` 1.26.10+ como `Certificate`/`chain` legacy).
+ *
+ * @param {object} packet
+ */
+function extractLoginData(packet) {
+  const params = packet?.data?.params || {};
+  const tokens = params.tokens || {};
+  let userData = {};
+
+  try {
+    const envelope = typeof tokens.identity === 'string' ? JSON.parse(tokens.identity) : {};
+    if (envelope.Token) {
+      const payload = decodeJwtPayload(envelope.Token);
+      if (payload) userData = { ...userData, ...payload };
+    }
+    let chain = [];
+    if (typeof envelope.Certificate === 'string') {
+      const cert = JSON.parse(envelope.Certificate);
+      if (Array.isArray(cert.chain)) chain = cert.chain;
+    } else if (Array.isArray(envelope.chain)) {
+      chain = envelope.chain;
+    }
+    for (const token of chain) {
+      const payload = decodeJwtPayload(token);
+      if (payload) userData = { ...userData, ...payload, ...(payload.extraData || {}) };
+    }
+  } catch {
+    // Ignored: malformed login identity envelope
+  }
+
+  const skinData = decodeJwtPayload(tokens.client) || {};
+  const displayName = userData.xname || userData.displayName || skinData.ThirdPartyName || 'Jugador';
+  const uuid = userData.leguuid || userData.identity || '00000000-0000-0000-0000-000000000000';
+  const xuid = String(userData.xid || userData.XUID || userData.xuid || '0');
+
+  return {
+    protocolVersion: params.protocol_version,
+    userData: { ...userData, displayName, identity: uuid, XUID: xuid },
+    skinData,
+    profile: { name: displayName, uuid, xuid },
+  };
+}
+
+/**
+ * Instala el manejo directo de login (estilo BedrockConnect) en el cliente de `bedrock-protocol`.
+ * En NetherNet (26.60+), DTLS ya cifra el canal de datos, por lo que el servidor salta
+ * `server_to_client_handshake` y envía directamente `play_status(login_success)` + `set_entity_motion`.
+ *
+ * @param {object} client
+ */
+function installDirectLoginHandler(client) {
+  client.onLogin = async (packet) => {
+    try {
+      client.loginState.transition(LoginPhase.VerifyingLogin);
+      const { protocolVersion, userData, skinData, profile } = extractLoginData(packet);
+
+      if (protocolVersion && !client.handleClientProtocolVersion(protocolVersion)) {
+        client.loginState.reject();
+        return;
+      }
+
+      client.userData = userData;
+      client.skinData = skinData;
+      client.profile = profile;
+      client.version = protocolVersion;
+
+      // Avanza la máquina de estados interna de bedrock-protocol hasta Complete
+      client.loginState.transition(LoginPhase.AwaitingClientHandshake);
+      client.loginState.transition(LoginPhase.Complete);
+
+      client.status = 3; // ClientStatus.Initializing
+      console.log(`[PROXY] 🛡️ Login directo aceptado para "${profile.name}" (protocolo ${protocolVersion}) — enviando login_success`);
+      client.write('play_status', { status: 'login_success' });
+      try {
+        client.write('set_entity_motion', {
+          runtime_entity_id: 1n,
+          velocity: { x: 0, y: 0, z: 0 },
+          tick: 0n,
+        });
+      } catch {
+        // Ignored: set_entity_motion is optional on older protocol variants
+      }
+      client.emit('login', { user: userData });
+      client.emit('join');
+    } catch (error) {
+      console.error('[PROXY] ❌ Error procesando login:', error.message || error);
+      client.rejectLogin(error);
+    }
+  };
+}
+
 // ─── SERVIDOR PROXY ──────────────────────────────────────────────────────────
 
-function startProxy(host, port) {
-  // Arranca el servidor
-  const server = bedrock.createServer({
-    host: host,
-    port: port,
-    offline: true, // Vital para no pedir verificación extra a Xbox Live
+/**
+ * Crea una instancia del servidor Bedrock usando transporte NetherNet HTTP Signaling
+ * (TCP /v1/join + WebRTC UDP) compatible con Minecraft Bedrock 1.26.60+ (protocolo 2225).
+ */
+function createNetherNetProxyServer({ host, port, publicIp, udpPorts, identityKeyPath, driver, acceptTimeoutMs, debugLogs } = {}) {
+  const server = new BedrockServer({
+    host: host || '0.0.0.0',
+    port: port ?? 19132,
+    offline: true,
+    transport: 'nethernet',
+    version: CURRENT_VERSION,
     motd: {
-      motd: "BedrockGateway",
-      levelId: "BedrockGateway"
+      motd: 'BedrockGateway',
+      levelId: 'BedrockGateway',
     },
-    maxPlayers: 10
+    maxPlayers: 10,
   });
 
-  console.log(`[PROXY] ✅ Bedrock Proxy vivo y escuchando en el puerto ${port}`);
+  server.transportServer = createNetherNetHttpTransportClass({
+    publicIp,
+    udpPorts,
+    identityKeyPath,
+    driver,
+    acceptTimeoutMs,
+    debugLogs,
+  });
+
+  attachClientHandlers(server);
+  return server;
+}
+
+function startProxy(host, port) {
+  const netMode = (process.env.NET_MODE || 'nethernet').toLowerCase();
+  const hostIp = getHostIp();
+  const servers = [];
+
+  if (netMode === 'nethernet' || netMode === 'both') {
+    const udpPorts = process.env.NETHERNET_UDP_PORTS
+      || (netMode === 'both' ? '19135' : String(port));
+    const nnServer = createNetherNetProxyServer({
+      host,
+      port,
+      publicIp: hostIp,
+      udpPorts,
+    });
+    nnServer.listen()
+      .then(() => {
+        console.log(`[PROXY] ✅ Bedrock Proxy (NetherNet ${CURRENT_VERSION}) activo en puerto ${port}/tcp + ${udpPorts}/udp`);
+      })
+      .catch((error) => {
+        console.error('[PROXY] ❌ Error iniciando servidor NetherNet:', error);
+      });
+    servers.push(nnServer);
+  }
+
+  if (netMode === 'raknet' || netMode === 'both') {
+    const rakServer = bedrock.createServer({
+      host: host,
+      port: port,
+      offline: true, // Vital para no pedir verificación extra a Xbox Live
+      version: CURRENT_VERSION,
+      motd: {
+        motd: 'BedrockGateway',
+        levelId: 'BedrockGateway',
+      },
+      maxPlayers: 10,
+    });
+    attachClientHandlers(rakServer);
+    console.log(`[PROXY] ✅ Bedrock Proxy (RakNet ${CURRENT_VERSION}) activo en puerto ${port}/udp`);
+    servers.push(rakServer);
+  }
 
   // Iniciar tarea de ping en segundo plano
   startBackgroundPings();
@@ -431,93 +604,16 @@ function startProxy(host, port) {
     console.log(`[PROXY] \uD83E\uDDF9 Limpiando registro huérfano: "${s.name}" (puerto ${s.puerto})`);
   }
 
+  return servers;
+}
+
+function attachClientHandlers(server) {
   server.on('connect', (client) => {
+    const clientAddr = client.connection?.remoteAddress || client.address?.address || client.connection?.address || 'desconocido';
     console.log('🔥 CONEXIÓN RAW');
-    console.log('[PROXY] Jugador conectado desde:', client.address?.address || 'desconocido');
+    console.log('[PROXY] Jugador conectado desde:', clientAddr);
 
-    // 🔥 PARCHE V5 (CORREGIDO): Bypass de Encriptación eliminando el listener nativo
-    // Evitamos que 'bedrock-protocol' intente encriptar (ya que no somos Mojang y la consola nos rechazaría).
-    client.removeAllListeners('server.client_handshake');
-    client.on('server.client_handshake', () => {
-      console.log('[PROXY] 🛡️ Saltando encriptación y enviando login_success directo (Estilo BedrockConnect)');
-      client.write('play_status', { status: 'login_success' });
-      try {
-        client.write('set_entity_motion', {
-          runtime_entity_id: 1n,
-          velocity: { x: 0, y: 0, z: 0 },
-          tick: 0n,
-        });
-      } catch (_) {}
-      client.status = 3; // ClientStatus.Initializing
-      client.emit('join');
-    });
-
-    // 🔥 PATCH DEFINITIVO V4: Bypass de validación JWT para Switch/Consolas
-    // Al estar en offline mode, no necesitamos validar firmas. Extraemos la data directamente
-    // evitando crasheos (Unexpected end of JSON input) si la consola manda un JWT o cadena vacía.
-    client.decodeLoginJWT = function (authTokens, skinTokens, authToken = '') {
-      let finalKey = null;
-      let data = {};
-
-      // 1. Extraer data del chain
-      if (Array.isArray(authTokens)) {
-        for (const token of authTokens) {
-          if (!token || typeof token !== 'string') continue;
-          const parts = token.split('.');
-          if (parts.length !== 3) continue;
-
-          try {
-            const payloadStr = Buffer.from(parts[1], 'base64').toString('utf-8');
-            const payload = JSON.parse(payloadStr);
-            if (payload.identityPublicKey) {
-              finalKey = payload.identityPublicKey;
-            }
-            data = { ...data, ...payload };
-          } catch (e) {
-            // Ignoramos tokens inválidos
-          }
-        }
-      }
-
-      // 2. Extraer data del authToken si existe
-      if (authToken && typeof authToken === 'string') {
-        const parts = authToken.split('.');
-        if (parts.length === 3) {
-          try {
-            const payloadStr = Buffer.from(parts[1], 'base64').toString('utf-8');
-            const payload = JSON.parse(payloadStr);
-            data = { ...data, ...payload };
-            if (payload.identityPublicKey) {
-              finalKey = payload.identityPublicKey; // El token principal tiene prioridad
-            }
-          } catch {
-            // Ignored: invalid authToken JWT payload
-          }
-        }
-      }
-
-      // 3. Extraer data del skin
-      let skinData = {};
-      if (skinTokens && typeof skinTokens === 'string') {
-        const parts = skinTokens.split('.');
-        if (parts.length === 3) {
-          try {
-            const payloadStr = Buffer.from(parts[1], 'base64').toString('utf-8');
-            skinData = JSON.parse(payloadStr);
-          } catch {
-            // Ignored: invalid skinTokens JWT payload
-          }
-        }
-      }
-
-      // 4. Fallback si no hay llave pública (para que no crashee la encriptación)
-      // Aunque en clientes reales de Bedrock siempre vendrá una llave.
-      if (!finalKey) {
-        console.warn('[PROXY] ⚠️ No se encontró identityPublicKey en los tokens. La encriptación podría fallar.');
-      }
-
-      return { key: finalKey, userData: data, skinData };
-    };
+    installDirectLoginHandler(client);
 
     client.on('error', (error) => {
       console.error('[PROXY] Error en cliente Bedrock:', error.message || error);
@@ -610,11 +706,11 @@ function startProxy(host, port) {
             console.error('[PROXY] Error enviando start_game:', e.message);
           }
 
-          // 4. item_component
+          // 4. item_registry (reemplazó a item_component en 1.26.x)
           try {
-            client.write('item_component', dummyPackets.itemComponent);
+            client.write('item_registry', dummyPackets.itemRegistry);
           } catch (e) {
-            console.log('[PROXY] (Opcional) item_component:', e.message);
+            console.log('[PROXY] (Opcional) item_registry:', e.message);
           }
 
           // 5. creative_content
@@ -1066,4 +1162,7 @@ function startProxy(host, port) {
 
 module.exports = {
   startProxy,
+  createNetherNetProxyServer,
+  extractLoginData,
+  decodeJwtPayload,
 };
