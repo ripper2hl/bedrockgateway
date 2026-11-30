@@ -11,7 +11,7 @@ Actúa como una alternativa moderna y altamente optimizada a herramientas como B
 
 - **Intercepción DNS Automática:** Redirige servidores destacados como "The Hive" o "CubeCraft" hacia el proxy local.
 - **Inyección de UI en Juego:** Crea un "Limbo Server" hiper-optimizado que interactúa con la consola para inyectarle un formulario interactivo nativo sin dependencias pesadas.
-- **🎮 Compatibilidad Bedrock 1.26.50+:** Soporta el protocolo moderno y handshake canónico (`jigsaw_structure_data`, `voxel_shapes`, `item_component`, chunks de limbo), eliminando el error de desconexión "Boat" en Nintendo Switch y consolas.
+- **🎮 Compatibilidad Bedrock 1.26.60+ (Protocolo 2225) & NetherNet HTTP Signaling:** Implementa señalización HTTP (`GET /v1/join` y `POST /v1/join/{networkId}`) + WebRTC DTLS/SCTP (`@jsprismarine/nethernet` + `node-datachannel`) con llave persistente P-384 y handshake canónico (`jigsaw_structure_data`, `voxel_shapes`, `item_registry`, chunks de limbo) para consolas Nintendo Switch, Xbox y PlayStation.
 - **Almacenamiento Local (SQLite):** Guarda tus servidores favoritos permanentemente.
 - **Filtro Inteligente en Tiempo Real:** El proxy hace ping en segundo plano cada 60 segundos y oculta automáticamente servidores fuera de línea.
 - **🆕 Servidores Locales bajo Demanda (Docker):** Crea mundos de Bedrock propios directamente desde la UI del juego con soporte oficial para transporte **NetherNet** y mapeo dual TCP/UDP.
@@ -23,7 +23,7 @@ Actúa como una alternativa moderna y altamente optimizada a herramientas como B
 
 ## 📋 Requisitos
 
-- **Node.js 18+** (o Docker)
+- **Node.js 24+** (o Docker)
 - La consola (Switch/Xbox/PS) debe estar en la **misma red local** que la máquina que ejecuta BedrockGateway.
 - Permisos de **root/Administrador** para abrir el puerto DNS 53.
 - **Docker instalado en el host** para usar la funcionalidad de Servidores Locales.
@@ -69,6 +69,7 @@ docker run -d \
   -v /var/run/docker.sock:/var/run/docker.sock \
   -v /var/lib/bedrockgateway:/app/data:z \
   -p 53:53/udp \
+  -p 19132:19132/tcp \
   -p 19132:19132/udp \
   -p 3000:3000/tcp \
   jesusperales/bedrockgateway:latest
@@ -79,11 +80,14 @@ docker run -d \
 | Flag | Para qué sirve |
 |------|----------------|
 | `--security-opt label=disable` | Deshabilita SELinux labeling. **Obligatorio** para acceder al Docker socket en sistemas con SELinux (RHEL, Fedora, openSUSE). |
-| `-e HOST_IP` | IP que el DNS devuelve a las consolas. Auto-detectada si no se pasa. |
+| `-e HOST_IP` | IP que el DNS devuelve a las consolas y que NetherNet anuncia como candidato ICE. Auto-detectada si no se pasa. |
 | `-e HOST_DATA_PATH` | **Ruta en el HOST** donde vivirán los mundos, backups y addons. Debe coincidir con el bind `-v`. Default: `/var/lib/bedrockgateway`. |
 | `-e DB_PATH` | Ruta del `gateway.db` dentro del contenedor. Apunta al volumen de datos para que la BD persista. |
+| `-e NET_MODE` | *(Opcional)* Modo de transporte del proxy: `nethernet` *(default, 26.60+)*, `both` *(NetherNet + RakNet)* o `raknet` *(legacy)*. |
+| `-p 19132:19132/tcp` | **Obligatorio en Bedrock 26.60+:** Señalización HTTP de NetherNet (`/v1/join`). |
+| `-p 19132:19132/udp` | Tráfico WebRTC UDP multiplexado de NetherNet (y RakNet en modo `raknet`). |
 | `-v /var/run/docker.sock` | Permite al Gateway crear contenedores hijos de Bedrock. **Sin `:z`** — el socket de Docker no debe relabelarse. |
-| `-v /var/lib/bedrockgateway:/app/data:z` | Persiste mundos, backups, addons y la BD. `:z` para SELinux. |
+| `-v /var/lib/bedrockgateway:/app/data:z` | Persiste mundos, backups, addons, la BD y la llave P-384 de identidad NetherNet (`nethernet_host_key.pem`). `:z` para SELinux. |
 | ⚠️ **NO** `-p 20000-20009` | Los puertos 20000–20009 (UDP y TCP) los abren los **contenedores hijos** directamente en el host. Si el gateway los reserva, Docker reportará `"port already allocated"` al crear mundos. |
 
 > **💡 Ruta de datos personalizada:** Si quieres guardar los datos en otra ubicación, cambia `/var/lib/bedrockgateway` en **ambos** lugares (el `-e` y el `-v`) por la ruta que prefieras, por ejemplo `/opt/mis-mundos`.

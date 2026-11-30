@@ -49,8 +49,8 @@ function resolveIdentityKeyPath(customPath) {
  */
 function createNetherNetHttpTransportClass(transportOptions = {}) {
   return class NetherNetHttpTransport {
-    constructor(options = {}, server) {
-      this.options = options;
+    constructor(options, server) {
+      this.options = options || {};
       this.server = server;
       this.onOpenConnection = () => {};
       this.onCloseConnection = () => {};
@@ -119,9 +119,13 @@ function createNetherNetHttpTransportClass(transportOptions = {}) {
       const host = this.options.host || '0.0.0.0';
       const httpPort = this.options.port ?? 19132;
       const publicIp = transportOptions.publicIp ?? process.env.HOST_IP ?? '';
-      const udpSetting = transportOptions.udpPorts !== undefined
-        ? String(transportOptions.udpPorts)
-        : (process.env.NETHERNET_UDP_PORTS || (httpPort > 0 ? String(httpPort) : ''));
+      const defaultUdpPort = httpPort > 0 ? String(httpPort) : '';
+      let udpSetting;
+      if (transportOptions.udpPorts !== undefined) {
+        udpSetting = String(transportOptions.udpPorts);
+      } else {
+        udpSetting = process.env.NETHERNET_UDP_PORTS || defaultUdpPort;
+      }
 
       const parsedUdp = nn.parseUdpPorts(udpSetting, publicIp);
       const portAllocator = parsedUdp.local ? new nn.PortAllocator(parsedUdp.local) : undefined;
@@ -197,9 +201,11 @@ function createNetherNetHttpTransportClass(transportOptions = {}) {
 
       this.boundHttpPort = await this.httpSignaling.listen(httpPort, host);
 
-      const udpLabel = parsedUdp.local
-        ? `${parsedUdp.local.start}${parsedUdp.local.end === parsedUdp.local.start ? '' : `-${parsedUdp.local.end}`}/udp`
-        : 'ephemeral/udp';
+      let udpLabel = 'ephemeral/udp';
+      if (parsedUdp.local) {
+        const rangeSuffix = parsedUdp.local.end === parsedUdp.local.start ? '' : `-${parsedUdp.local.end}`;
+        udpLabel = `${parsedUdp.local.start}${rangeSuffix}/udp`;
+      }
       const pubLabel = parsedUdp.publicIp ? ` (anunciando IP ${parsedUdp.publicIp})` : '';
       console.log(`[NETHERNET] ✅ HTTP Signaling escuchando en ${host}:${this.boundHttpPort}/tcp + WebRTC ${udpLabel}${pubLabel}`);
     }

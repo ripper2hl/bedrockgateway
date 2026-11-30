@@ -450,7 +450,7 @@ function extractLoginData(packet) {
     }
     for (const token of chain) {
       const payload = decodeJwtPayload(token);
-      if (payload) userData = { ...userData, ...payload, ...(payload.extraData || {}) };
+      if (payload) userData = { ...userData, ...payload, ...payload.extraData };
     }
   } catch {
     // Ignored: malformed login identity envelope
